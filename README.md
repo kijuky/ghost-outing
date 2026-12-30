@@ -175,6 +175,6 @@ docker compose up -d --build
 
 ## ライセンス
 
-`ghost/` のソースと、そこから作った `ghost.wasm` は LGPL 2.1 です（`ghost/LICENSE`）。[kijuky/jade](https://github.com/kijuky/jade) の `jade_agent.h` をそのまま使い、`acl.h` は `counter.c` を元にしています。実行に使う jade の jar も LGPL 2.1 です。リポジトリには入れず、ビルドのときに取得します。
+[Apache License 2.0](LICENSE) です。実行に使う [kijuky/jade](https://github.com/kijuky/jade) の jar は LGPL 2.1 で、リポジトリには入れず、ビルドのときに取得します。
 
 参考にした仕様は、[UKADOC の SSTP](https://ukagakadreamteam.github.io/ukadoc/manual/spec_sstp.html)、[Zulip の API](https://zulip.com/api/real-time-events)、[Discord の Gateway](https://docs.discord.com/developers/events/gateway) です。

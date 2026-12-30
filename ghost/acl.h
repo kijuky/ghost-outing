@@ -1,5 +1,5 @@
 // ACL メッセージの文字列表現を読み書きする、小さな関数です。
-// kijuky/jade の counter.c (LGPL 2.1) の書き方を元にしています。
+// kijuky/jade の counter.c の書き方を元にしています。
 #pragma once
 #include "jade_agent.h"
 
