@@ -13,7 +13,7 @@ import scala.concurrent.duration.*
 import scala.util.Try
 import scala.util.Using
 
-/** `outing demo`、`outing home`、`outing away`、`outing baseware` の入口です。使い方は README.md にあります。 */
+/** `outing demo`、`outing home`、`outing away`、`outing baseware`、`outing certificate` の入口です。使い方は README.md にあります。 */
 object Main {
   private val Usage =
     """使い方:
@@ -21,9 +21,12 @@ object Main {
       |      1 つのプロセスで、家、行き先、模擬サーバー 2 つを動かします
       |  outing baseware [--port 9801] [--ghost カンテラ]
       |      台詞を端末に表示する、SSTP の模擬サーバーです
+      |  outing certificate --tls <フォルダー> [--name home]
+      |      相互 TLS の鍵と証明書を作ります
       |  outing away --home home=http://<家のホスト>:7801/acc [--host 127.0.0.1] [--port 7802] [--name away]
       |  outing home --away away=http://<行き先のホスト>:7802/acc [--host 127.0.0.1] [--port 7801] [--name home]
       |      [--listen 0.0.0.0:7801] [--diary <記憶を書いておくファイル>] [--every <ひとりで出かける間隔（分）>]
+      |      home と away に --tls <フォルダー> を付けると、相互 TLS でつなぎます。相手のアドレスは https:// で書きます
       |  home と away で共通の、話す場所:
       |      SSTP:    [--sstp 9801] [--body <体を貸すゴースト>] [--resident <話し相手のゴースト>]
       |      Zulip:   --chat zulip --zulip-site https://... --zulip-email ... --zulip-key-file <ファイル>
@@ -35,11 +38,12 @@ object Main {
     // JADE の起動のログで台詞が埋もれないように、警告だけにします
     Logger.getLogger("").setLevel(Level.WARNING)
     arguments.toList match {
-      case "demo" :: Nil         => demo()
-      case "baseware" :: options => baseware(Options.read(options))
-      case "away" :: options     => away(Options.read(options))
-      case "home" :: options     => home(Options.read(options))
-      case _                     => println(Usage)
+      case "demo" :: Nil            => demo()
+      case "baseware" :: options    => baseware(Options.read(options))
+      case "certificate" :: options => certificate(Options.read(options))
+      case "away" :: options        => away(Options.read(options))
+      case "home" :: options        => home(Options.read(options))
+      case _                        => println(Usage)
     }
   }
 
@@ -82,6 +86,13 @@ object Main {
     Thread.currentThread.join()
   }
 
+  private def certificate(options: Options): Unit = {
+    val folder = options.folder("tls")
+    val (made, fingerprint) = Tls.create(folder, options.text("name", "home"))
+    println(s"$made を、相手の --tls のフォルダーの trusted に置いてください")
+    println(s"SHA-256: $fingerprint")
+  }
+
   private def away(options: Options): Unit = {
     val own = options.own("away", 7802)
     val waiting = s"${own.name}は、${own.address} で待っています。Ctrl+C で終わります"
@@ -89,14 +100,19 @@ object Main {
       case Some(chat) =>
         val stage =
           ChatStage(chat, () => options.get("place"), "", 2.minutes)
-        running(Outing.away(own, options.place("home"), Bridge(stage)))({
+        running(Outing.away(own, options.place("home"), Bridge(stage), options.tls))({
           println(waiting)
           // ゴーストが待っている返事のほかは、聞き流します
           chat.listen(heard => stage.answers(heard): Unit)
         })
       case None =>
         running(
-          Outing.away(own, options.place("home"), Bridge(options.desktop))
+          Outing.away(
+            own,
+            options.place("home"),
+            Bridge(options.desktop),
+            options.tls
+          )
         )({
           println(waiting)
           Thread.currentThread.join()
@@ -112,7 +128,7 @@ object Main {
       case Some(chat) => dwell(options, own, diary, targets, chat)
       case None       =>
         val bridge = Bridge(options.desktop, diary.keep)
-        Using.resource(Outing.home(own, targets, bridge))(house => {
+        Using.resource(Outing.home(own, targets, bridge, options.tls))(house => {
           println(s"${own.name}は、${own.address} で待っています")
           console(house, diary, targets.head)
         })
@@ -135,7 +151,9 @@ object Main {
         Dwelling.Ghost,
         2.minutes
       )
-    Using.resource(Outing.home(own, targets, Bridge(stage, diary.keep)))(
+    Using.resource(
+      Outing.home(own, targets, Bridge(stage, diary.keep), options.tls)
+    )(
       house => {
         val dwelling = Dwelling(house, chat, diary, targets)
         dwelling.start()
@@ -235,15 +253,21 @@ private final class Options(values: Map[String, String]) {
       get("listen").map({
         case s"$host:$port" => host -> port.toInt
         case host           => host -> published
-      })
+      }),
+      secure = get("tls").isDefined
     )
   }
 
-  /** `名前=http://ホスト:ポート/acc` です。 */
+  def folder(name: String): Path = Path.of(needed(name))
+
+  /** 相互 TLS の設定です。`--tls` が無ければ、HTTP です。 */
+  def tls: Option[Tls] = get("tls").map(found => Tls(Path.of(found)))
+
+  /** `名前=http://ホスト:ポート/acc` です。相互 TLS なら `https` です。 */
   def place(name: String): Place =
     get(name) match {
-      case Some(Options.Address(platform, host, port)) =>
-        Place(platform, host, port.toInt)
+      case Some(Options.Address(platform, scheme, host, port)) =>
+        Place(platform, host, port.toInt, secure = scheme == "https")
       case _ => sys.error(s"--$name <名前>=http://<ホスト>:<ポート>/acc が要ります")
     }
 
@@ -266,7 +290,7 @@ private final class Options(values: Map[String, String]) {
 }
 
 private object Options {
-  private val Address = """([^=]+)=http://([^:/]+):(\d+)/acc""".r
+  private val Address = """([^=]+)=(https?)://([^:/]+):(\d+)/acc""".r
 
   def read(arguments: List[String]): Options =
     Options(

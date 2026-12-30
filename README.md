@@ -77,16 +77,31 @@ java -cp "target/stage/*" outing.Main away --home home=http://127.0.0.1:7801/acc
 
 ## 2 台で試す
 
-それぞれの `--host` に、相手から届く自分のアドレスを書きます。
+2 台の間は、相互 TLS でつなぎます。通信を暗号化し、証明書を渡し合った相手としかつながりません。
+
+まず、それぞれで鍵と証明書を作ります。
 
 ```shell
 # 行き先（192.0.2.20）
-./outing away --host 192.0.2.20 --home home=http://192.0.2.10:7801/acc
+./outing certificate --tls tls --name away
 # 家（192.0.2.10）
-./outing home --host 192.0.2.10 --away away=http://192.0.2.20:7802/acc
+./outing certificate --tls tls --name home
 ```
 
-HTTP は暗号化せず、送信者も偽装できます。信頼できる LAN の中だけで試してください。
+できた `tls/away.crt` を家の `tls/trusted/` に、`tls/home.crt` を行き先の `tls/trusted/` に置きます。`.crt` は秘密ではありませんが、すり替えられていないことを、作ったときに表示した SHA-256 で確かめます（`keytool -printcert -file tls/away.crt`）。`tls/own.p12` は秘密の鍵なので、渡しません。
+
+次に、`--host` に相手から届く自分のアドレスを書いて起動します。相手のアドレスは `https://` で書きます。
+
+```shell
+# 行き先
+./outing away --host 192.0.2.20 --home home=https://192.0.2.10:7801/acc --tls tls
+# 家
+./outing home --host 192.0.2.10 --away away=https://192.0.2.20:7802/acc --tls tls
+```
+
+- 相手を外すときは、`trusted` から証明書を消して起動し直します。
+- 証明書で確かめるのは、つないできた相手です。その相手が、メッセージの送信者の名前を偽ることまでは防げません。信頼する相手の証明書だけを置いてください。
+- `--tls` を付けなければ HTTP です。暗号化せず、だれでもつなげるので、1 台の中だけで使ってください。
 
 ## Zulip か Discord に住まわせる
 
@@ -119,18 +134,22 @@ flowchart LR
 
 ```shell
 cp .env.example .env   # 値を書き換えます
-mkdir -p secrets
-docker compose up -d --build
+mkdir -p secrets tls
+docker compose build
+docker compose run --rm certificate
+docker compose up -d
 ```
 
+`up` の前に、「2 台で試す」と同じように、行き先と証明書を渡し合います。
+
 - `OUTING_HOST` には、コンテナーのアドレスではなく、**ホストの LAN のアドレス**を書きます。違うと、出かけたゴーストが帰れません。
-- 鍵は、`.env` に書く代わりに、`secrets/zulip-key` か `secrets/discord-token` に値だけを書いても渡せます。コンテナーは UID 1000 で動くので、読める権限にしてください。
+- 鍵は、`.env` に書く代わりに、`secrets/zulip-key` か `secrets/discord-token` に値だけを書いても渡せます。コンテナーは UID 1000 で動くので、`secrets` は読める権限に、`tls` は書ける権限にしてください。
 - 最初のビルドは、jade の取得とビルドも行うので時間がかかります。
 
 ### 3. 手元の PC を行き先にする
 
 ```shell
-./outing away --host 192.0.2.20 --home home=http://192.0.2.10:7801/acc
+./outing away --host 192.0.2.20 --home home=https://192.0.2.10:7801/acc --tls tls
 ```
 
 ### 話しかけ方
@@ -162,6 +181,7 @@ docker compose up -d --build
 - **見た目と人格:** 体は行き先のものを借りますが、名前と口調はモジュールの側にあり、台詞には必ず `【ソラマメ】` が付きます。
 - **権限:** ソラマメが行き先でできるのは、そこの橋渡しエージェントと、自分の家の戸口（`door`）と話すこと、家へ帰ることだけです。行き先は、このモジュールのハッシュだけを受け入れます。
 - **居るのは 1 か所だけ:** 出かけるときに、記憶と「外出中」の印を家に預けます（`--diary`）。留守の間に家を起動し直しても、2 人目は作りません。
+- **相互 TLS:** 証明書は自己署名で、相手の証明書そのものを信頼します。ホスト名は照合しないので、アドレスが変わっても作り直しは要りません。どちらかだけが HTTPS の設定では、起動しません。
 - **帰れないとき:** 家に届かないと、行き先に残ります。つながってから呼ぶと（チャットでは「帰っておいで」、端末では `b`）、もう一度帰ります。
 
 ## まだ確かめていないこと

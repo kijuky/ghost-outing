@@ -1,66 +1,10 @@
 package outing
 
-import zio.ZIO
-
-import java.util.concurrent.CopyOnWriteArrayList
-import java.util.logging.Level
-import java.util.logging.Logger
-import scala.concurrent.Await
 import scala.concurrent.duration.*
-import scala.jdk.CollectionConverters.*
-import scala.util.Using
 
 /** オリジナルの JADE の家から、jade-on-zio の行き先へ、実際に移動して戻ります。 */
-class OutingSuite extends munit.FunSuite {
+class OutingSuite extends munit.FunSuite with Travel {
   override val munitTimeout: Duration = 2.minutes
-
-  /** 家と行き先の、画面に出た台詞です。 */
-  private final class Screens {
-    private val lines = CopyOnWriteArrayList[String]()
-    def show(place: String)(line: String): Unit = lines.add(s"$place: $line"): Unit
-    def take(): Seq[String] = {
-      val taken = lines.asScala.toSeq
-      lines.clear()
-      taken
-    }
-  }
-
-  /** @param reply 行き先の住人の返事です */
-  private def between(reply: String => Option[String])(
-      body: (Outing.Home, Place, Screens, Baseware) => Unit
-  ): Unit = {
-    Logger.getLogger("").setLevel(Level.OFF)
-    val home = Place("home", "127.0.0.1", Outing.freePort)
-    val away = Place("away", "127.0.0.1", Outing.freePort)
-    val screens = Screens()
-    Using.Manager(use => {
-      val near =
-        use(Baseware.start(0, "ツムギ", Baseware.keeper, screens.show("家")))
-      val far =
-        use(Baseware.start(0, "カンテラ", reply, screens.show("先")))
-      val bridge: Baseware => Bridge =
-        baseware => Bridge(SstpStage(Sstp.local(baseware.port), None, None, _ => 0))
-      zio.Unsafe.unsafe(unsafe ?=> {
-        zio.Runtime.default.unsafe
-          .run(
-            ZIO.scoped(
-              Outing.away(away, home, bridge(far)) *> ZIO.attemptBlocking({
-                Using.resource(Outing.home(home, Seq(away), bridge(near)))(
-                  house => {
-                    house.live(None)
-                    body(house, away, screens, far)
-                  }
-                )
-              })
-            )
-          )
-          .getOrThrowFiberFailure()
-      })
-    }).get
-  }
-
-  private def goOut(home: Outing.Home, away: Place): String =
-    Await.result(home.goOut(away), 40.seconds)
 
   test("行って、話して、思い出を持って帰る。次に行くと、前の話を覚えている") {
     between(Baseware.lantern)((home, away, screens, _) => {

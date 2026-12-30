@@ -3,6 +3,7 @@ package outing
 import io.github.kijuky.jade.common.Endpoint
 import io.github.kijuky.jade.common.Host
 import io.github.kijuky.jade.common.Port
+import io.github.kijuky.jade.common.Security
 import io.github.kijuky.jade.common.model.AgentId
 import io.github.kijuky.jade.common.model.LocalName
 import io.github.kijuky.jade.common.model.PlatformName
@@ -37,14 +38,17 @@ import scala.util.Using
 /** プラットフォームの名前と、外から届くホスト名とポートです。
   *
   * @param listen 待ち受けるホスト名とポートです。コンテナーの中のように、名乗るアドレスと違うときに書きます
+  * @param secure HTTPS かどうかです
   */
 final case class Place(
     name: String,
     host: String,
     port: Int,
-    listen: Option[(String, Int)] = None
+    listen: Option[(String, Int)] = None,
+    secure: Boolean = false
 ) {
-  val address: String = s"http://$host:$port/acc"
+  val scheme: String = if (secure) "https" else "http"
+  val address: String = s"$scheme://$host:$port/acc"
   val platform: PlatformName = PlatformName(name)
 
   def agent(local: String): AgentId =
@@ -105,9 +109,26 @@ object Outing {
     made
   }
 
+  // 片方だけが HTTPS だと、行ったきり帰れません
+  private def requireSame(own: Place, others: Seq[Place], tls: Option[Tls]): Unit =
+    (own +: others)
+      .find(_.secure != tls.isDefined)
+      .foreach(odd => {
+        sys.error(
+          if (tls.isDefined) s"--tls を付けるときは、${odd.address} も https で書いてください"
+          else s"${odd.address} とつなぐには、--tls が要ります"
+        )
+      })
+
   /** ゴーストの家です。オリジナルの JADE の上に作ります。ゴーストは、[[Home.live]] で住み始めます。 */
-  def home(own: Place, away: Seq[Place], bridge: Bridge): Home = {
-    val container = startJade(own)
+  def home(
+      own: Place,
+      away: Seq[Place],
+      bridge: Bridge,
+      tls: Option[Tls] = None
+  ): Home = {
+    requireSame(own, away, tls)
+    val container = startJade(own, tls)
     val wasm = host(own, away, own)
     container.acceptNewAgent(Dock, WasmDock(wasm)).start()
     container.acceptNewAgent(Bridge.Name, JadeBridge(bridge)).start()
@@ -120,11 +141,17 @@ object Outing {
   def away(
       own: Place,
       home: Place,
-      bridge: Bridge
+      bridge: Bridge,
+      tls: Option[Tls] = None
   ): ZIO[Scope, Throwable, ZioPlatform] =
     for {
+      _ <- ZIO.attempt(requireSame(own, Seq(home), tls))
       platform <-
-        ZioPlatform.start(own.platform, Endpoint(Host(own.host), Port(own.port)))
+        ZioPlatform.start(
+          own.platform,
+          Endpoint(Host(own.host), Port(own.port)),
+          tls.fold(Security.none)(_.zio)
+        )
       _ <-
         platform.spawn(Dock, WasmAgents.dock(platform, host(own, Seq(home), home)))
       _ <- platform.spawn(Bridge.Name, ZioBridge(bridge))
@@ -137,6 +164,7 @@ object Outing {
       door: Door,
       ghost: () => WasmAgent
   ) extends AutoCloseable {
+    val port: Int = own.port
 
     /** ゴーストが住み始めます。`state` は、前に預けた記憶です。
       *
@@ -172,10 +200,10 @@ object Outing {
     override def close(): Unit = container.getPlatformController.kill()
   }
 
-  private def startJade(own: Place): AgentContainer = {
+  private def startJade(own: Place, tls: Option[Tls]): AgentContainer = {
     val (host, port) = own.listen.getOrElse(own.host -> own.port)
     val profile = ProfileImpl(true)
-    Seq(
+    val basic = Seq(
       Profile.MAIN_HOST -> "127.0.0.1",
       Profile.LOCAL_HOST -> "127.0.0.1",
       // コンテナーを増やさないので、JADE の中のポートは空いているものを使います
@@ -183,8 +211,9 @@ object Outing {
       Profile.PLATFORM_ID -> own.name,
       Profile.FILE_DIR -> s"${Files.createTempDirectory("ghost-outing")}/",
       Profile.MTPS -> s"${classOf[PublishedHttp].getName}(${own.address})",
-      PublishedHttp.Listen -> s"http://$host:$port/acc"
-    ).foreach((name, value) => profile.setParameter(name, value))
+      PublishedHttp.Listen -> s"${own.scheme}://$host:$port/acc"
+    )
+    (basic ++ tls.toSeq.flatMap(_.jade)).foreach((name, value) => profile.setParameter(name, value))
     val runtime = JadeRuntime.instance()
     runtime.setCloseVM(false)
     Option(runtime.createMainContainer(profile))
