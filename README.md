@@ -175,6 +175,6 @@ docker compose up -d --build
 
 ## ライセンス
 
-[Apache License 2.0](LICENSE) です。実行に使う [kijuky/jade](https://github.com/kijuky/jade) の jar は LGPL 2.1 で、リポジトリには入れず、ビルドのときに取得します。
+[Apache License 2.0](LICENSE) です。実行に使う [kijuky/jade](https://github.com/kijuky/jade) の jar は LGPL 2.1 で、リポジトリには入れず、ビルドのときに取得します。Docker のイメージには入るので、イメージを配るときは LGPL 2.1 の条件にも従います。
 
 参考にした仕様は、[UKADOC の SSTP](https://ukagakadreamteam.github.io/ukadoc/manual/spec_sstp.html)、[Zulip の API](https://zulip.com/api/real-time-events)、[Discord の Gateway](https://docs.discord.com/developers/events/gateway) です。
