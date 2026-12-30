@@ -35,11 +35,16 @@ object SakuraScript {
   }
 
   /** タグをすべて落とした、言葉だけです。改行のタグは、空白にします。 */
-  def words(source: String): String =
+  def words(source: String): String = plain(source, " ")
+
+  /** [[words]] と同じですが、改行のタグを改行にします。複数行を書ける場所で使います。 */
+  def lines(source: String): String = plain(source, "\n")
+
+  private def plain(source: String, newline: String): String =
     limited(parse(source))
       .collect {
         case Part.Letters(text)                               => text
-        case Part.Tag(written, _) if written.startsWith("\\n") => " "
+        case Part.Tag(written, _) if written.startsWith("\\n") => newline
       }
       .mkString
       .trim

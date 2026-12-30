@@ -39,14 +39,17 @@ class OutingSuite extends munit.FunSuite {
       val far =
         use(Baseware.start(0, "カンテラ", reply, screens.show("先")))
       val bridge: Baseware => Bridge =
-        baseware => Bridge(Sstp.local(baseware.port), None, None, _ => 0)
+        baseware => Bridge(SstpStage(Sstp.local(baseware.port), None, None, _ => 0))
       zio.Unsafe.unsafe(unsafe ?=> {
         zio.Runtime.default.unsafe
           .run(
             ZIO.scoped(
               Outing.away(away, home, bridge(far)) *> ZIO.attemptBlocking({
                 Using.resource(Outing.home(home, Seq(away), bridge(near)))(
-                  body(_, away, screens, far)
+                  house => {
+                    house.live(None)
+                    body(house, away, screens, far)
+                  }
                 )
               })
             )

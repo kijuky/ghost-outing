@@ -19,7 +19,11 @@ lazy val outing =
       scalaVersion := "3.10.1",
       scalacOptions ++=
         Seq("-no-indent", "-old-syntax", "-deprecation", "-feature", "-Werror", "-Wunused:all"),
-      libraryDependencies += "org.scalameta" %% "munit" % "1.3.7" % Test,
+      libraryDependencies ++=
+        Seq(
+          "com.lihaoyi" %% "ujson" % "4.4.3",
+          "org.scalameta" %% "munit" % "1.3.7" % Test
+        ),
       // JADE の Runtime は JVM に 1 つなので、テストは別の JVM で、スイートを 1 つずつ動かします
       Test / fork := true,
       Test / testForkedParallel := false,

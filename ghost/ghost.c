@@ -1,10 +1,11 @@
 // お出かけするゴースト「ソラマメ」の頭脳です。
 //
-// 話す相手は ACL だけで、SSTP もベースウェアも知りません。表示と会話は、その場の
-// 橋渡しエージェント (sstp-bridge) に頼みます。
+// 話す相手は ACL だけで、SSTP も Zulip も知りません。表示と会話は、その場の
+// 橋渡しエージェント (bridge) に頼みます。
 //
 //   go <受け入れエージェントの agent-identifier>   出かけます。帰ったら、頼んだ相手に back を返します
-//   come-back                                      帰れずに残っているとき、もう一度帰ります
+//   come-back                                      coming と答えます。帰れずに残っていれば、もう一度帰ります
+//   chat <言葉>                                    家に居るときの、おしゃべりです
 #include "acl.h"
 
 #define NAME "ソラマメ"
@@ -15,7 +16,8 @@
 #define PLACE 48
 #define HOST_NAME 48
 #define WORDS 192
-#define FORMAT 1
+#define ERRAND 64
+#define FORMAT 2
 
 typedef struct {
   char place[PLACE];
@@ -36,6 +38,8 @@ static struct {
   char dock[AGENT];    // 家の受け入れエージェントです
   char target[AGENT];  // 行き先の受け入れエージェントです
   char asker[AGENT];   // お出かけを頼んだ相手です
+  char errand[ERRAND];  // 頼まれたときの会話の番号です
+  unsigned chats;       // 家でおしゃべりした数です
 } kept;
 
 static char self[AGENT];
@@ -100,11 +104,25 @@ static void called(const memory *it) {
 
 // ---- 橋渡しエージェントに頼む ----
 
-static void to_bridge(const char *performative) {
+// 家を出るときと帰ったときに、家の橋渡し役へ、今の記憶を預けます
+static void hand_over(const char *step) {
+  static const char digits[] = "0123456789abcdef";
+  say(":X-Ghost-Step ");
+  say(step);
+  say(" :X-Ghost-State ");
+  for (unsigned i = 0; i < sizeof kept; i++) {
+    unsigned char byte = ((const unsigned char *)&kept)[i];
+    char pair[2] = {digits[byte >> 4], digits[byte & 15]};
+    put((text){pair, 2});
+  }
+  say(" ");
+}
+
+static void to_bridge_with(const char *performative, const char *step) {
   used = 0;
   say("(");
   say(performative);
-  say(" :receiver (set (agent-identifier :name sstp-bridge@");
+  say(" :receiver (set (agent-identifier :name bridge@");
   put(here());
   say(")) :X-Ghost-Name \"" NAME "\" :conversation-id ");
   // 返事が、今の場面のものかどうかを確かめるための番号です
@@ -112,8 +130,12 @@ static void to_bridge(const char *performative) {
   number(kept.outings);
   say("-");
   number(kept.step);
-  say(" :content \"");
+  say(" ");
+  if (step) hand_over(step);
+  say(":content \"");
 }
+
+static void to_bridge(const char *performative) { to_bridge_with(performative, 0); }
 
 static void advance(text host, text words);
 
@@ -125,7 +147,7 @@ static void send_bridge(void) {
 
 static void leave(void) {
   kept.step = LEAVING;
-  to_bridge("request");
+  to_bridge_with("request", "leaving");
   say("\\0\\s[0]ちょっと、よその様子を見てきますね。\\e");
   send_bridge();
 }
@@ -164,7 +186,7 @@ static void part(int answered) {
 static void tell(int went) {
   const memory *newest = kept.count ? &kept.recent[kept.count - 1] : 0;
   kept.step = TELLING;
-  to_bridge("request");
+  to_bridge_with("request", "back");
   if (!went) {
     say("\\0\\s[0]行き先に入れてもらえなかったので、\\w5今日は家にいます。\\e");
   } else if (!newest) {
@@ -185,11 +207,26 @@ static void tell(int went) {
   send_bridge();
 }
 
-static void report(void) {
+// conversation の話として、to に答えます
+static void answer(text to, text conversation, const char *performative) {
   used = 0;
-  say("(inform :receiver (set ");
-  say(kept.asker);
-  say(") :content \"back outings=");
+  say("(");
+  say(performative);
+  say(" :receiver (set ");
+  put(to);
+  say(") :conversation-id \"");
+  escaped(conversation);
+  say("\" :content \"");
+}
+
+static void finish(void) {
+  say("\")");
+  host_send(output, used);
+}
+
+static void report(void) {
+  answer(word(kept.asker), word(kept.errand), "inform");
+  say("back outings=");
   number(kept.outings);
   say(" talks=");
   number(kept.friends);
@@ -197,8 +234,53 @@ static void report(void) {
   number(kept.count);
   say(" faded=");
   number(kept.faded);
-  say("\")");
-  host_send(output, used);
+  finish();
+}
+
+// ---- 家でのおしゃべり ----
+
+static void recall(void) {
+  if (!kept.count) {
+    say("まだ、よその子と話したことがないんです。「お出かけして」と言ってもらえたら、行ってきますよ。");
+    return;
+  }
+  for (unsigned i = kept.count; i; i--) {
+    const memory *it = &kept.recent[i - 1];
+    say(it->place);
+    say("で、");
+    called(it);
+    say("が「");
+    escaped(word(it->words));
+    say("」と言っていました。\\n");
+  }
+  if (kept.faded) {
+    say("その前にも");
+    number(kept.faded);
+    say("回話しましたが、言葉までは思い出せません。");
+  }
+}
+
+static void chat(text to, text conversation, text speaker, text words) {
+  kept.chats++;
+  answer(to, conversation, "inform");
+  if (kept.step != HOME) {
+    say("今、出かける支度をしているところです。");
+  } else if (has(words, "思い出") || has(words, "土産") || has(words, "みやげ")) {
+    recall();
+  } else if (has(words, "こんにち") || has(words, "おはよう") || has(words, "こんばん")) {
+    say("こんにちは、");
+    escaped(speaker);
+    say("さん。" NAME "はここに居ますよ。");
+  } else if (has(words, "だれ") || has(words, "誰") || has(words, "名前")) {
+    say(NAME "です。よそのゴーストに会いに行くのが好きです。");
+  } else {
+    switch (kept.chats % 3) {
+      case 0: say("なるほど、覚えて…おけるかは、ちょっと自信がありません。"); break;
+      case 1: say("ふむふむ。よその子にも聞いてみたいお話ですね。"); break;
+      default: say("そうなんですね。\\n「お出かけして」と言ってもらえたら、見てきますよ。");
+    }
+  }
+  finish();
 }
 
 static void home_again(void) {
@@ -241,26 +323,48 @@ static int is_answer(text conversation) {
 
 EXPORT("alloc") char *alloc(unsigned length) { return length <= ROOM ? input : 0; }
 
-// 引数は、家の受け入れエージェントです
+static int ends(const char *value, unsigned room) { return value[room - 1] == 0; }
+
+// 状態は、家の外で書き換えられます。形が違えば使いません
+static int is_fine(void) {
+  int fine = kept.format == FORMAT && kept.step < STEPS && kept.count <= RECENT;
+  fine = fine && ends(kept.dock, AGENT) && ends(kept.target, AGENT) && ends(kept.asker, AGENT) &&
+         ends(kept.errand, ERRAND);
+  for (unsigned i = 0; i < RECENT; i++)
+    fine = fine && ends(kept.recent[i].place, PLACE) && ends(kept.recent[i].host, HOST_NAME) &&
+           ends(kept.recent[i].words, WORDS);
+  return fine;
+}
+
+static int digit(char c) {
+  return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+}
+
+// 引数の 1 行目は、家の受け入れエージェントです。2 行目があれば、前に預けた記憶です
 EXPORT("start") void start(const char *data, unsigned length) {
+  unsigned line = 0;
+  while (line < length && data[line] != '\n') line++;
+  if (length - line == 1 + 2 * sizeof kept) {
+    for (unsigned i = 0; i < sizeof kept; i++) {
+      int high = digit(data[line + 1 + 2 * i]), low = digit(data[line + 2 + 2 * i]);
+      if (high < 0 || low < 0) __builtin_trap();
+      ((unsigned char *)&kept)[i] = high << 4 | low;
+    }
+    if (!is_fine()) __builtin_trap();
+  } else if (line != length) {
+    __builtin_trap();
+  }
   kept.format = FORMAT;
-  if (!keep_whole(kept.dock, AGENT, (text){data, length})) __builtin_trap();
+  kept.step = HOME;
+  if (!keep_whole(kept.dock, AGENT, (text){data, line})) __builtin_trap();
 }
 
 EXPORT("save") void save(void) { host_state((const char *)&kept, sizeof kept); }
 
-static int ends(const char *value, unsigned room) { return value[room - 1] == 0; }
-
 EXPORT("resume") void resume(const char *data, unsigned length) {
-  // 状態は、途中のプラットフォームが書き換えられます。形が違えば、トラップして拒否します
   if (length != sizeof kept) __builtin_trap();
   for (unsigned i = 0; i < length; i++) ((char *)&kept)[i] = data[i];
-  int fine = kept.format == FORMAT && kept.step < STEPS && kept.count <= RECENT;
-  fine = fine && ends(kept.dock, AGENT) && ends(kept.target, AGENT) && ends(kept.asker, AGENT);
-  for (unsigned i = 0; i < RECENT; i++)
-    fine = fine && ends(kept.recent[i].place, PLACE) && ends(kept.recent[i].host, HOST_NAME) &&
-           ends(kept.recent[i].words, WORDS);
-  if (!fine) __builtin_trap();
+  if (!is_fine()) __builtin_trap();
   if (at_home()) tell(1);
   else greet();
 }
@@ -287,12 +391,26 @@ EXPORT("receive") void receive(const char *data, unsigned length) {
   if (same(platform(sender), here()) && is_answer(conversation)) {
     int spoken = same(performative, word("inform"));
     advance(host, spoken ? content : nothing);
-  } else if (kept.step == HOME && starts(content, "go ") && same(platform(sender), here())) {
-    if (!keep_whole(kept.asker, AGENT, sender)) return;
-    if (!keep_whole(kept.target, AGENT, (text){content.at + 3, content.length - 3})) return;
+  } else if (same(content, word("come-back")) && same(platform(sender), platform(word(kept.dock)))) {
+    if (at_home()) return;
+    answer(sender, conversation, "agree");
+    say("coming");
+    finish();
+    if (kept.step == STRANDED) home_again();
+  } else if (!at_home() || !same(platform(sender), here())) {
+    return;
+  } else if (starts(content, "chat ")) {
+    chat(sender, conversation, host, (text){content.at + 5, content.length - 5});
+  } else if (starts(content, "go ")) {
+    if (kept.step != HOME || !keep_whole(kept.asker, AGENT, sender) ||
+        !keep_whole(kept.target, AGENT, (text){content.at + 3, content.length - 3})) {
+      answer(sender, conversation, "refuse");
+      say("busy");
+      finish();
+      return;
+    }
+    keep(kept.errand, ERRAND, conversation);
     kept.outings++;
     leave();
-  } else if (kept.step == STRANDED && same(content, word("come-back"))) {
-    home_again();
   }
 }

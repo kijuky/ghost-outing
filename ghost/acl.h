@@ -85,6 +85,14 @@ static int starts(text value, const char *head) {
   return value.length > wanted.length && same((text){value.at, wanted.length}, wanted);
 }
 
+// value のどこかに、part があるかどうかです
+static int has(text value, const char *part) {
+  text wanted = word(part);
+  for (unsigned i = 0; i + wanted.length <= value.length; i++)
+    if (same((text){value.at + i, wanted.length}, wanted)) return 1;
+  return 0;
+}
+
 // (request :sender ... :content ...) の、一番外の項目の値です。無ければ長さは 0 です
 static text slot(text expression, const char *name) {
   unsigned at = 1;

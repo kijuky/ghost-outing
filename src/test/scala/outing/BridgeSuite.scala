@@ -12,7 +12,7 @@ import scala.util.Success
 import scala.util.Try
 
 class BridgeSuite extends munit.FunSuite {
-  private val own = AgentId("sstp-bridge@away")
+  private val own = AgentId("bridge@away")
 
   private def message(
       performative: Performative,
@@ -37,7 +37,7 @@ class BridgeSuite extends munit.FunSuite {
         requests += request
         Try(SstpResponse.read(left.next().getBytes("UTF-8")).get)
       }
-    (Bridge(sstp, Some("体"), Some("住人"), _ => 0), requests)
+    (Bridge(SstpStage(sstp, Some("体"), Some("住人"), _ => 0)), requests)
   }
 
   private def header(request: SstpRequest, name: String): Option[String] =
@@ -104,7 +104,7 @@ class BridgeSuite extends munit.FunSuite {
 
   test("ベースウェアが動いていなければ failure を返す") {
     val port = Outing.freePort
-    val bridge = Bridge(Sstp.local(port), None, None, _ => 0)
+    val bridge = Bridge(SstpStage(Sstp.local(port), None, None, _ => 0))
     val answer = bridge.answer(own, message(Performative.Request, "やあ"))
     assertEquals(answer.map(_.performative), Some(Performative.Failure))
   }
@@ -118,7 +118,7 @@ class BridgeSuite extends munit.FunSuite {
       val sstp: Sstp =
         _ => Success(SstpResponse.read(responses.next().getBytes("UTF-8")).get)
       val answer =
-        Bridge(sstp, None, None, _ => 0)
+        Bridge(SstpStage(sstp, None, None, _ => 0))
           .answer(own, message(Performative.Inform, "やあ"))
       assertEquals(answer.map(_.content), Some(""))
       assertEquals(

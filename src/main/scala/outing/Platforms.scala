@@ -3,17 +3,23 @@ package outing
 import io.github.kijuky.jade.common.acl.AclCodec
 import io.github.kijuky.jade.common.model.AclMessage
 import io.github.kijuky.jade.common.model.AgentId
+import io.github.kijuky.jade.common.model.ConversationId
 import io.github.kijuky.jade.common.model.Performative
 import io.github.kijuky.jade.zio.ZioAgent
 import jade.core.Agent
+import jade.core.Profile
 import jade.core.behaviours.CyclicBehaviour
 import jade.lang.acl.ACLMessage
 import jade.lang.acl.StringACLCodec
+import jade.mtp.InChannel
+import jade.mtp.TransportAddress
+import jade.mtp.http.MessageTransportProtocol
 import zio.ZIO
 
 import java.nio.charset.StandardCharsets
+import java.util.UUID
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.atomic.AtomicReference
+import scala.collection.concurrent.TrieMap
 import scala.concurrent.Future
 import scala.concurrent.Promise
 
@@ -45,30 +51,69 @@ final class JadeBridge(bridge: Bridge) extends Agent {
   }
 }
 
-/** 家の戸口です。`ghost` にお出かけを頼み、帰ったときの報告を待ちます。頼めるのは、一度に 1 つです。 */
-final class Door(ghost: AgentId) extends Agent {
-  private val waiting = AtomicReference(Promise[String]())
+/** 家の戸口です。JADE の外から、ゴーストに頼みごとをします。 */
+final class Door extends Agent {
+  private val waiting = TrieMap.empty[String, Promise[String]]
   private val ready = CountDownLatch(1)
 
   override def setup(): Unit = {
     addBehaviour(new CyclicBehaviour {
       override def action(): Unit =
         Option(receive()).fold(block())(received => {
-          waiting.get().trySuccess(received.getContent)
+          Option(received.getConversationId)
+            .flatMap(waiting.remove)
+            .foreach(_.trySuccess(Option(received.getContent).getOrElse("")))
         })
     })
     ready.countDown()
   }
 
-  def ask(request: String): Future[String] = {
+  /** `ghost` に頼みます。返るのは、答えの内容です。答えが来なければ、いつまでも終わりません。 */
+  def ask(ghost: AgentId, request: String, speaker: String): Future[String] = {
     ready.await()
-    val back = Promise[String]()
-    waiting.set(back)
+    val conversation = UUID.randomUUID.toString
+    val answer = Promise[String]()
+    waiting.put(conversation, answer)
     send(
-      JadeMessages.write(AclMessage(Performative.Request, Seq(ghost), request))
+      JadeMessages.write(
+        AclMessage(Performative.Request, Seq(ghost), request).copy(
+          conversationId = ConversationId(conversation),
+          userParameters =
+            Map(Bridge.GhostName -> speaker).filter((_, name) => name.nonEmpty)
+        )
+      )
     )
-    back.future
+    answer.future
   }
+}
+
+/** JADE の HTTP の MTP です。名乗るアドレスとは別のアドレスで待ち受けられます。
+  *
+  * JADE は、名乗るホスト名のアドレスで待ち受けます。コンテナーの中には外から届くアドレスが無いので、そのままでは起動できません。
+  */
+class PublishedHttp extends MessageTransportProtocol {
+  private var listening = Option.empty[TransportAddress]
+
+  override def activate(
+      dispatcher: InChannel.Dispatcher,
+      published: TransportAddress,
+      profile: Profile
+  ): Unit = {
+    val at = strToAddr(profile.getParameter(PublishedHttp.Listen, addrToStr(published)))
+    super.activate(dispatcher, at, profile)
+    listening = Some(at)
+  }
+
+  override def deactivate(published: TransportAddress): Unit = {
+    listening.foreach(super.deactivate)
+    listening = None
+  }
+}
+
+object PublishedHttp {
+
+  /** 待ち受けるアドレスを書く、JADE の起動の設定です。 */
+  val Listen = "outing_listen"
 }
 
 /** JADE のメッセージを、FIPA の文字列表現を通して読み書きします。 */

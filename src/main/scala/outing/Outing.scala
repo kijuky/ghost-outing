@@ -30,12 +30,25 @@ import java.net.ServerSocket
 import java.nio.file.Files
 import java.time.Clock
 import scala.concurrent.Future
+import scala.concurrent.duration.*
+import scala.util.Try
 import scala.util.Using
 
-/** プラットフォームの名前と、外から届くホスト名、ポートです。 */
-final case class Place(name: String, host: String, port: Int) {
+/** プラットフォームの名前と、外から届くホスト名とポートです。
+  *
+  * @param listen 待ち受けるホスト名とポートです。コンテナーの中のように、名乗るアドレスと違うときに書きます
+  */
+final case class Place(
+    name: String,
+    host: String,
+    port: Int,
+    listen: Option[(String, Int)] = None
+) {
   val address: String = s"http://$host:$port/acc"
   val platform: PlatformName = PlatformName(name)
+
+  def agent(local: String): AgentId =
+    AgentId(s"$local@$name", Seq(TransportAddress(address)))
 
   /** ここに居る `local` の、agent-identifier の式です。 */
   def written(local: String): String =
@@ -48,55 +61,59 @@ object Outing {
   private val Ghost = "soramame"
   private val DoorName = "door"
 
+  // 出た後に元の名前へ届いたものを転送する時間です。長いと、その間は名前が空かず、家を起動し直したゴーストが、また来られません。
+  // ここでは、ゴーストが答えを待っている間は移動しないので、短くてかまいません
+  private val limits = Limits.standard.copy(forwarding = 3.seconds)
+
   private val bytes: ByteVector =
     Using.resource(getClass.getResourceAsStream("/ghost.wasm"))(stream => {
       ByteVector.view(stream.readAllBytes())
     })
 
   // 話せるのは、その場の橋渡し役と、家の door だけです。どこへでも送れる権限は、宣言もしません
-  private def permissions(own: Place, others: Seq[Place]): Seq[Permission] =
-    Permission.send(s"${Bridge.Name}@${own.name}") +:
+  private def permissions(
+      own: Place,
+      others: Seq[Place],
+      home: Place
+  ): Seq[Permission] =
+    Seq(s"${Bridge.Name}@${own.name}", s"$DoorName@${home.name}")
+      .map(Permission.send) ++
       others.map(other => Permission.move(s"$Dock@${other.name}"))
 
   private def code(home: Place, away: Seq[Place]): AgentCode = {
     val everywhere =
-      permissions(home, away) ++ away.flatMap(permissions(_, Seq(home))) :+
-        Permission.send(s"$DoorName@${home.name}")
+      (permissions(home, away, home) ++
+        away.flatMap(permissions(_, Seq(home), home))).distinct
     AgentCode("outing.Soramame", "1", bytes, everywhere.map(Need.optional))
   }
 
   /** `others` から来る、このモジュールだけを受け入れます。 */
-  private def host(own: Place, others: Seq[Place], more: Permission*): WasmHost = {
+  private def host(own: Place, others: Seq[Place], home: Place): WasmHost = {
     val admission =
       others.foldLeft(Admission.none)((rules, other) => {
         rules.allow(
           other.platform,
           code(own, others).kind.hash,
-          (permissions(own, others) ++ more)*
+          permissions(own, others, home)*
         )
       })
     val made =
-      WasmHost(EndiveRuntime, admission, Limits.standard)(using
-        Clock.systemUTC()
-      )
+      WasmHost(EndiveRuntime, admission, limits)(using Clock.systemUTC())
     others.foreach(other => {
       made.locate(other.platform, TransportAddress(other.address))
     })
     made
   }
 
-  /** ゴーストの家です。オリジナルの JADE の上に作ります。 */
+  /** ゴーストの家です。オリジナルの JADE の上に作ります。ゴーストは、[[Home.live]] で住み始めます。 */
   def home(own: Place, away: Seq[Place], bridge: Bridge): Home = {
-    val wasm = host(own, away, Permission.send(s"$DoorName@${own.name}"))
     val container = startJade(own)
+    val wasm = host(own, away, own)
     container.acceptNewAgent(Dock, WasmDock(wasm)).start()
     container.acceptNewAgent(Bridge.Name, JadeBridge(bridge)).start()
-    val ghost = WasmAgent(wasm, code(own, away))
-    ghost.setArguments(Array(own.written(Dock)))
-    container.acceptNewAgent(Ghost, ghost).start()
-    val door = Door(AgentId(s"$Ghost@${own.name}"))
+    val door = Door()
     container.acceptNewAgent(DoorName, door).start()
-    Home(container, door)
+    Home(own, container, door, () => WasmAgent(wasm, code(own, away)))
   }
 
   /** 行き先です。jade-on-zio の上に作ります。 */
@@ -108,26 +125,55 @@ object Outing {
     for {
       platform <-
         ZioPlatform.start(own.platform, Endpoint(Host(own.host), Port(own.port)))
-      _ <- platform.spawn(Dock, WasmAgents.dock(platform, host(own, Seq(home))))
+      _ <-
+        platform.spawn(Dock, WasmAgents.dock(platform, host(own, Seq(home), home)))
       _ <- platform.spawn(Bridge.Name, ZioBridge(bridge))
     } yield platform
 
   /** 動いているゴーストの家です。 */
-  final class Home private[Outing] (container: AgentContainer, door: Door)
-      extends AutoCloseable {
+  final class Home private[Outing] (
+      own: Place,
+      container: AgentContainer,
+      door: Door,
+      ghost: () => WasmAgent
+  ) extends AutoCloseable {
+
+    /** ゴーストが住み始めます。`state` は、前に預けた記憶です。
+      *
+      * 前に居たゴーストの、転送だけをするエージェントが残っていれば、終わらせます。
+      */
+    def live(state: Option[String]): Unit = {
+      val fresh = ghost()
+      fresh.setArguments((own.written(Dock) +: state.toSeq).toArray)
+      Try(container.getAgent(Ghost)).foreach(before => {
+        before.kill()
+        // 終わりは非同期なので、名前が空くまで待ちます
+        Iterator
+          .continually(Try(container.getAgent(Ghost)).isSuccess)
+          .take(100)
+          .takeWhile(identity)
+          .foreach(_ => Thread.sleep(50))
+      })
+      container.acceptNewAgent(Ghost, fresh).start()
+    }
 
     /** ゴーストを `to` へ送り出します。帰ったときの報告を返します。 */
     def goOut(to: Place): Future[String] =
-      door.ask(s"go ${to.written(Dock)}")
+      door.ask(AgentId(s"$Ghost@${own.name}"), s"go ${to.written(Dock)}", "")
 
-    /** 帰れずに残っているゴーストに、もう一度帰るよう頼みます。 */
-    def comeBack(): Future[String] =
-      door.ask("come-back")
+    /** 家に居るゴーストと話します。返るのは、さくらスクリプトです。 */
+    def chat(speaker: String, words: String): Future[String] =
+      door.ask(AgentId(s"$Ghost@${own.name}"), s"chat $words", speaker)
+
+    /** `from` に残っているゴーストに、帰るよう頼みます。そこに居れば `coming` を返します。 */
+    def comeBack(from: Place): Future[String] =
+      door.ask(from.agent(Ghost), "come-back", "")
 
     override def close(): Unit = container.getPlatformController.kill()
   }
 
   private def startJade(own: Place): AgentContainer = {
+    val (host, port) = own.listen.getOrElse(own.host -> own.port)
     val profile = ProfileImpl(true)
     Seq(
       Profile.MAIN_HOST -> "127.0.0.1",
@@ -136,7 +182,8 @@ object Outing {
       Profile.MAIN_PORT -> freePort.toString,
       Profile.PLATFORM_ID -> own.name,
       Profile.FILE_DIR -> s"${Files.createTempDirectory("ghost-outing")}/",
-      Profile.MTPS -> s"jade.mtp.http.MessageTransportProtocol(${own.address})"
+      Profile.MTPS -> s"${classOf[PublishedHttp].getName}(${own.address})",
+      PublishedHttp.Listen -> s"http://$host:$port/acc"
     ).foreach((name, value) => profile.setParameter(name, value))
     val runtime = JadeRuntime.instance()
     runtime.setCloseVM(false)
