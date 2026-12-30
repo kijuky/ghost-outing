@@ -1,0 +1,5 @@
+#!/bin/sh
+# 先に sbt stage を実行しておきます
+: "${LANG:=C.UTF-8}"
+export LANG
+exec java -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 --sun-misc-unsafe-memory-access=allow -cp "$(dirname "$0")/target/stage/*" outing.Main "$@"
