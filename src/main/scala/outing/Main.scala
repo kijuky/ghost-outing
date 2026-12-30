@@ -27,6 +27,7 @@ object Main {
       |  home と away で共通の、話す場所:
       |      SSTP:    [--sstp 9801] [--body <体を貸すゴースト>] [--resident <話し相手のゴースト>]
       |      Zulip:   --chat zulip --zulip-site https://... --zulip-email ... --zulip-key-file <ファイル>
+      |      Discord: --chat discord --discord-token-file <ファイル> [--discord-hear all]
       |      チャット: [--place <だれにも言われていないときに書く場所>]
       |設定は、OUTING_ZULIP_SITE のような環境変数でも渡せます""".stripMargin
 
@@ -258,7 +259,9 @@ private final class Options(values: Map[String, String]) {
     get("chat").map({
       case "zulip" =>
         Zulip(needed("zulip-site"), needed("zulip-email"), secret("zulip-key"))
-      case other => sys.error(s"--chat は zulip です: $other")
+      case "discord" =>
+        Discord(secret("discord-token"), get("discord-hear").contains("all"))
+      case other => sys.error(s"--chat は zulip か discord です: $other")
     })
 }
 
