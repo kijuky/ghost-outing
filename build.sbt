@@ -2,7 +2,7 @@
 // 公開された後は、"io.github.kijuky" %% "jade-wasm" % "<version>" のような依存に置き換えられます
 val jade =
   uri(
-    "https://github.com/kijuky/jade.git#6b077e79c5476b2238a559764747d3ce7853845f"
+    "https://github.com/kijuky/jade.git#1e9e73c421162f540311d8a524ec5de095a2f741"
   )
 
 val stage = taskKey[Unit]("target/stage に、実行に要る jar を集めます")
