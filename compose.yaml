@@ -1,0 +1,38 @@
+# ゴーストが住む家です。設定は .env に書きます（見本は .env.example）
+services:
+  home:
+    build: .
+    command: home
+    restart: unless-stopped
+    ports:
+      - "${OUTING_PORT:-7801}:7801"
+    environment:
+      # 相手のプラットフォームに名乗るアドレスです。コンテナーの中のアドレスではなく、ホストの LAN のアドレスを書きます
+      OUTING_HOST: ${OUTING_HOST:?ホストの LAN のアドレスを .env に書いてください}
+      OUTING_PORT: ${OUTING_PORT:-7801}
+      # コンテナーの中で待ち受けるアドレスです
+      OUTING_LISTEN: 0.0.0.0:7801
+      OUTING_AWAY: ${OUTING_AWAY:?行き先を .env に書いてください}
+      OUTING_EVERY: ${OUTING_EVERY:-}
+      OUTING_DIARY: /data/diary.properties
+      OUTING_CHAT: ${OUTING_CHAT:?zulip か discord を .env に書いてください}
+      OUTING_PLACE: ${OUTING_PLACE:-}
+      OUTING_ZULIP_SITE: ${OUTING_ZULIP_SITE:-}
+      OUTING_ZULIP_EMAIL: ${OUTING_ZULIP_EMAIL:-}
+      OUTING_ZULIP_KEY: ${OUTING_ZULIP_KEY:-}
+      OUTING_ZULIP_KEY_FILE: /run/secrets/zulip-key
+      OUTING_DISCORD_TOKEN: ${OUTING_DISCORD_TOKEN:-}
+      OUTING_DISCORD_TOKEN_FILE: /run/secrets/discord-token
+      OUTING_DISCORD_HEAR: ${OUTING_DISCORD_HEAR:-}
+    volumes:
+      # 記憶と、出かけているかどうかの印です
+      - diary:/data
+      # 鍵を .env に書かないときは、secrets/zulip-key か secrets/discord-token に値だけを書きます
+      - ./secrets:/run/secrets:ro
+    read_only: true
+    tmpfs: /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  diary:
